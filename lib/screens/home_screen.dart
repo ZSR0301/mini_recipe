@@ -11,7 +11,7 @@ import '../widgets/stacked_category_cards.dart';
 import 'category_recipes_screen.dart';
 import 'search_screen.dart';
 
-/// Home = search pill → Wallet 分类叠卡 → 最近浏览（搜索历史在 SearchScreen）.
+/// Home = search pill → 分类拱形轨道 → 最近浏览（搜索历史在 SearchScreen）.
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
@@ -58,56 +58,60 @@ class HomeScreen extends StatelessWidget {
                           ],
                         ),
                         const SizedBox(height: 18),
-                        _SearchPill(
-                          onOpen: () => _openSearch(context),
-                        ),
+                        _SearchPill(onOpen: () => _openSearch(context)),
                         const SizedBox(height: 22),
-                        // Wallet-style folded category stack on home
-                        Builder(
-                          builder: (context) {
-                            final db = RecipeRepository.instance.db;
-                            if (db == null || db.categories.isEmpty) {
-                              return const SizedBox.shrink();
-                            }
-                            final cats = db.categories;
-                            final counts = <String, int>{
-                              for (final c in cats)
-                                c.id: RecipeRepository.instance
-                                    .byCategory(c.id)
-                                    .length,
-                            };
-                            return StackedCategoryCards(
-                              categories: cats,
-                              counts: counts,
-                              initiallyExpanded: false,
-                              autoFanOnMount: false,
-                              openOnSwipeSettle: false,
-                              showExpandButton: true,
-                              onOpen: (cat) {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) =>
-                                        CategoryRecipesScreen(category: cat),
-                                  ),
-                                );
-                              },
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 26),
-                        _SectionHeader(
-                          title: '最近浏览',
-                          subtitle: '最多 20 条 · 最新在上',
-                          action: history.browses.isEmpty ? null : '清空',
-                          onAction: history.browses.isEmpty
-                              ? null
-                              : () => history.clearBrowses(),
-                        ),
-                        const SizedBox(height: 10),
                       ],
                     ),
                   ),
                 ),
+                SliverToBoxAdapter(
+                  child: Builder(
+                    builder: (context) {
+                      final db = RecipeRepository.instance.db;
+                      if (db == null || db.categories.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      final cats = db.categories;
+                      final counts = <String, int>{
+                        for (final c in cats)
+                          c.id: RecipeRepository.instance
+                              .byCategory(c.id)
+                              .length,
+                      };
+                      return StackedCategoryCards(
+                        categories: cats,
+                        counts: counts,
+                        initiallyExpanded: false,
+                        autoFanOnMount: false,
+                        openOnSwipeSettle: false,
+                        showExpandButton: true,
+                        onOpen: (cat) {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  CategoryRecipesScreen(category: cat),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 26)),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: _SectionHeader(
+                      title: '最近浏览',
+                      subtitle: '最多 20 条 · 最新在上',
+                      action: history.browses.isEmpty ? null : '清空',
+                      onAction: history.browses.isEmpty
+                          ? null
+                          : () => history.clearBrowses(),
+                    ),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 10)),
                 if (history.browses.isEmpty)
                   const SliverToBoxAdapter(
                     child: Padding(
@@ -125,10 +129,7 @@ class HomeScreen extends StatelessWidget {
                         final e = history.browses[i];
                         return _BrowseRow(
                           entry: e,
-                          onTap: () => openRecipeDetail(
-                            context,
-                            browse: e,
-                          ),
+                          onTap: () => openRecipeDetail(context, browse: e),
                         );
                       },
                     ),
@@ -143,14 +144,10 @@ class HomeScreen extends StatelessWidget {
 
   void _openSearch(BuildContext context, {String? initial}) {
     Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => SearchScreen(initialQuery: initial),
-      ),
+      MaterialPageRoute(builder: (_) => SearchScreen(initialQuery: initial)),
     );
   }
 }
-
-
 
 /// 首页搜索入口：点击 / 聚焦即进入独立搜索页（不在首页输入或展示历史）。
 class _SearchPill extends StatelessWidget {
@@ -291,7 +288,10 @@ class _EmptyHint extends StatelessWidget {
       child: Text(
         text,
         textAlign: TextAlign.center,
-        style: const TextStyle(color: AppTheme.muted, fontWeight: FontWeight.w500),
+        style: const TextStyle(
+          color: AppTheme.muted,
+          fontWeight: FontWeight.w500,
+        ),
       ),
     );
   }
@@ -309,9 +309,7 @@ class _BrowseRow extends StatelessWidget {
     final hasImg =
         recipe != null && ProcessImageService.instance.hasImage(recipe);
     final dark = isDarkCard(color);
-    final fg = hasImg
-        ? Colors.white
-        : (dark ? Colors.white : AppTheme.navy);
+    final fg = hasImg ? Colors.white : (dark ? Colors.white : AppTheme.navy);
     return Material(
       color: Colors.transparent,
       elevation: 2,
@@ -362,8 +360,11 @@ class _BrowseRow extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(Icons.north_east_rounded,
-                  size: 18, color: fg.withValues(alpha: 0.8)),
+              Icon(
+                Icons.north_east_rounded,
+                size: 18,
+                color: fg.withValues(alpha: 0.8),
+              ),
             ],
           ),
         ),
@@ -371,4 +372,3 @@ class _BrowseRow extends StatelessWidget {
     );
   }
 }
-

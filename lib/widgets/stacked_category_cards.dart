@@ -1,28 +1,38 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../models/recipe.dart';
 import '../theme/app_theme.dart';
 import '../theme/doodle_icons.dart';
 
-/// Apple Wallet–style **stacked overlapping** category pile (not a PageView).
+/// Orbital card arch for home categories, with an optional expanded list.
 ///
-/// Folded: continuous free-scroll through the pile (**infinite loop** —
-/// past the last card wraps to the first). Finger drag tracks 1:1; release
-/// coasts with soft friction then springs to nearest card. Passed cards
-/// rise into an upper peek pile. Tap front to open.
-/// Expanded: fan-out list with the same AnimationController as collapse.
+/// Folded: cards travel a looping horizontal cylinder (Rewamp UI
+/// OrbitalCardArch geometry). Drag is 1:1; release may coast with weak
+/// friction but does not snap. Auto-scrolls slowly while the stage is
+/// visible on the current route.
+/// Expanded: a vertical list of the same cards so every category is easy
+/// to find. 展开/叠起 toggles the two layouts.
 class StackedCategoryCards extends StatefulWidget {
   final List<CategoryInfo> categories;
   final Map<String, int> counts;
   final ValueChanged<CategoryInfo> onOpen;
   final bool initiallyExpanded;
   final bool autoFanOnMount;
-  /// After a swipe settles on a new front card, call [onOpen] with it.
+
+  /// Kept for API compatibility; orbit mode does not snap-open on settle.
   final bool openOnSwipeSettle;
-  /// Show 展开/叠起 control (false = wallet-only folded UX).
+
+  /// Show 展开/叠起 control.
   final bool showExpandButton;
+
+  /// Slow leftward auto-scroll while folded and on-screen.
+  final bool autoScroll;
 
   const StackedCategoryCards({
     super.key,
@@ -33,6 +43,7 @@ class StackedCategoryCards extends StatefulWidget {
     this.autoFanOnMount = false,
     this.openOnSwipeSettle = false,
     this.showExpandButton = true,
+    this.autoScroll = true,
   });
 
   @override
@@ -41,27 +52,31 @@ class StackedCategoryCards extends StatefulWidget {
 
 class _StackedCategoryCardsState extends State<StackedCategoryCards>
     with TickerProviderStateMixin {
-  static const _peek = 28.0;
-  static const _upperPeek = 22.0;
-  static const _cardH = 104.0;
-  static const _gap = 12.0;
-  static const _visibleBehind = 3;
-  static const _visibleAbove = 3;
-  /// Finger pixels per one card of [offset] — Clock-wheel density (~itemExtent feel).
-  static const _pxPerCard = 64.0;
+  static const _listCardH = 104.0;
+  static const _listGap = 12.0;
+  static const _headerPad = 20.0;
+  static const _stageSlack = 16.0;
+  static const _perspective = 1200.0;
+  static const _autoSpeed = 28.0; // px/s, slower than the 50 px/s demo
+  static const _rotZDeg = 7.0;
+  static const _minScale = 0.85;
+  static const _scaleK = 0.12;
+  static const _fadeRange = 80.0;
 
   late bool _expanded;
   late final AnimationController _fanCtrl;
   late final AnimationController _coastCtrl;
+  late final Ticker _autoTicker;
 
-  /// Continuous deck position (unbounded; wraps mod n). Integer = front card.
-  double _offset = 0;
-  int _lastSettled = 0;
+  /// Looping cylinder scroll in px (unbounded; wrapped when posing).
+  double _scrollX = 0;
   bool _dragging = false;
-  /// 0 idle, 1 friction coast, 2 spring snap.
-  int _coastPhase = 0;
-  /// Last integer slot that fired a scroll tick haptic (Clock-wheel style).
-  int _lastTick = 0;
+  bool _dragMoved = false;
+  double _dragStartX = 0;
+  double _dragStartScroll = 0;
+  Duration? _lastAutoElapsed;
+
+  final _stageKey = GlobalKey();
 
   @override
   void initState() {
@@ -69,14 +84,15 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
     _expanded = widget.initiallyExpanded && !widget.autoFanOnMount;
     _fanCtrl = AnimationController(
       vsync: this,
-      duration: Duration(
-        milliseconds: 680 + widget.categories.length * 32,
-      ),
+      duration: Duration(milliseconds: 680 + widget.categories.length * 32),
       value: _expanded ? 1 : 0,
     );
     _coastCtrl = AnimationController.unbounded(vsync: this)
-      ..addListener(_onCoastTick)
-      ..addStatusListener(_onCoastStatus);
+      ..addListener(_onCoastTick);
+    _autoTicker = createTicker(_onAutoTick);
+    if (!_expanded && widget.autoScroll) {
+      _autoTicker.start();
+    }
     if (widget.autoFanOnMount) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         await Future<void>.delayed(const Duration(milliseconds: 240));
@@ -88,8 +104,8 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
 
   @override
   void dispose() {
+    _autoTicker.dispose();
     _coastCtrl.removeListener(_onCoastTick);
-    _coastCtrl.removeStatusListener(_onCoastStatus);
     _fanCtrl.dispose();
     _coastCtrl.dispose();
     super.dispose();
@@ -97,62 +113,48 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
 
   void _onCoastTick() {
     if (!mounted || _dragging) return;
-    setState(() => _offset = _coastCtrl.value);
-    _fireTickHaptic();
+    setState(() => _scrollX = _coastCtrl.value);
   }
 
-  /// Apple Clock–style click each time the focus crosses a card slot.
-  void _fireTickHaptic() {
-    final tick = _offset.round();
-    if (tick == _lastTick) return;
-    _lastTick = tick;
-    HapticFeedback.selectionClick();
-  }
-
-  void _onCoastStatus(AnimationStatus status) {
-    if (status != AnimationStatus.completed || !mounted) return;
-    if (_n < 1) return;
-
-    // Phase 1 (friction) finished → soft spring to nearest card.
-    if (_coastPhase == 1) {
-      var target = _offset.round().toDouble();
-      // After a real fling, prefer landing at least one card away when
-      // friction barely moved us (keeps “多滑 1～2 张” obvious).
-      if ((target - _lastSettled).abs() < 0.5 &&
-          (_offset - _lastSettled).abs() > 0.35) {
-        target = _offset > _lastSettled
-            ? _lastSettled + 1.0
-            : _lastSettled - 1.0;
-      }
-      _coastPhase = 2;
-      // Cupertino-ish snap: stiff spring, quick settle onto a slot.
-      final spring = SpringDescription(
-        mass: 1.0,
-        stiffness: 110,
-        damping: 18,
-      );
-      _coastCtrl.animateWith(
-        SpringSimulation(spring, _offset, target, 0),
-      );
+  void _onAutoTick(Duration elapsed) {
+    if (!mounted || !widget.autoScroll) return;
+    if (_dragging ||
+        _expanded ||
+        _coastCtrl.isAnimating ||
+        _fanCtrl.isAnimating) {
+      _lastAutoElapsed = elapsed;
       return;
     }
-
-    // Phase 2 (or direct) done → normalize + haptics.
-    _coastPhase = 0;
-    final settled = _modIndex(_offset.round());
-    setState(() {
-      _offset = settled.toDouble();
-      _coastCtrl.value = _offset;
-    });
-    _lastTick = settled;
-    if (settled != _lastSettled) {
-      _lastSettled = settled;
-      // Soft settle pulse after the last tick (Clock stops on a digit).
-      HapticFeedback.lightImpact();
-      if (widget.openOnSwipeSettle) {
-        widget.onOpen(widget.categories[settled]);
-      }
+    if (!TickerMode.of(context)) {
+      _lastAutoElapsed = elapsed;
+      return;
     }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      _lastAutoElapsed = elapsed;
+      return;
+    }
+    if (!_isStageOnScreen()) {
+      _lastAutoElapsed = elapsed;
+      return;
+    }
+    if (_lastAutoElapsed == null) {
+      _lastAutoElapsed = elapsed;
+      return;
+    }
+    final dt = (elapsed - _lastAutoElapsed!).inMicroseconds / 1e6;
+    _lastAutoElapsed = elapsed;
+    if (dt <= 0 || dt > 0.1) return;
+    setState(() => _scrollX -= _autoSpeed * dt);
+  }
+
+  bool _isStageOnScreen() {
+    final box = _stageKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return true;
+    final origin = box.localToGlobal(Offset.zero);
+    final rect = origin & box.size;
+    final view = Offset.zero & MediaQuery.sizeOf(context);
+    return rect.overlaps(view);
   }
 
   Duration get _expandDur =>
@@ -164,104 +166,130 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
   void _expand() {
     if (_expanded || _fanCtrl.isAnimating) return;
     _coastCtrl.stop();
+    _autoTicker.stop();
+    _lastAutoElapsed = null;
     HapticFeedback.mediumImpact();
     setState(() => _expanded = true);
-    // Linear controller; curve applied once in the builder (no double-ease).
     _fanCtrl.animateTo(1, duration: _expandDur, curve: Curves.linear);
   }
 
   void _collapse() {
     if (!_expanded || _fanCtrl.isAnimating) return;
     HapticFeedback.selectionClick();
-    // Keep fan layout until reverse finishes — avoids hard cut to wallet.
-    // Longer reverse + easeOutCubic visual (applied in builder) softens the end.
     _fanCtrl
         .animateBack(0, duration: _collapseDur, curve: Curves.linear)
         .whenComplete(() {
-      if (!mounted) return;
-      if (_fanCtrl.value <= 0.001) {
-        setState(() => _expanded = false);
-      }
-    });
+          if (!mounted) return;
+          if (_fanCtrl.value <= 0.001) {
+            setState(() => _expanded = false);
+            if (widget.autoScroll && !_autoTicker.isActive) {
+              _lastAutoElapsed = null;
+              _autoTicker.start();
+            }
+          }
+        });
   }
 
   void _toggle() => _expanded ? _collapse() : _expand();
 
   int get _n => widget.categories.length;
 
-  int _modIndex(int i) {
-    final n = _n;
-    if (n <= 0) return 0;
-    return (i % n + n) % n;
-  }
-
-  /// Shortest signed distance from focus [_offset] to card [index] on a ring.
-  double _circularRel(int index) {
-    final n = _n;
-    if (n <= 0) return 0;
-    var rel = index - _offset;
-    rel -= n * (rel / n).round();
-    return rel;
-  }
-
   int _paletteIndex(CategoryInfo cat) {
     final i = widget.categories.indexWhere((c) => c.id == cat.id);
     return i < 0 ? 0 : i;
   }
 
-  void _onVerticalDragStart(DragStartDetails _) {
+  void _onDragStart(DragStartDetails d) {
     if (_expanded) return;
     _dragging = true;
-    _coastPhase = 0;
+    _dragMoved = false;
     _coastCtrl.stop();
-    _lastTick = _offset.round();
+    _dragStartX = d.globalPosition.dx;
+    _dragStartScroll = _scrollX;
   }
 
-  void _onVerticalDragUpdate(DragUpdateDetails d) {
+  void _onDragUpdate(DragUpdateDetails d) {
     if (_expanded || !_dragging) return;
-    // Finger up (negative dy) → advance through deck (offset ↑). No clamp —
-    // infinite loop lets offset run past ends and wrap visually.
-    setState(() {
-      _offset = _offset - d.delta.dy / _pxPerCard;
-    });
-    _fireTickHaptic();
+    final dx = d.globalPosition.dx - _dragStartX;
+    if (dx.abs() > kTouchSlop) _dragMoved = true;
+    setState(() => _scrollX = _dragStartScroll + dx);
   }
 
-  void _onVerticalDragEnd(DragEndDetails d) {
+  void _onDragEnd(DragEndDetails d) {
     if (_expanded) return;
     _dragging = false;
-    // primaryVelocity: positive = finger down. Advance = finger up = negative.
-    final pxVel = -(d.primaryVelocity ?? 0);
-    final offsetVel = pxVel / _pxPerCard;
-    _startCoast(offsetVel);
+    final vx = d.velocity.pixelsPerSecond.dx;
+    if (vx.abs() < 80) return;
+    // Weak friction coast — no snap to a slot.
+    _coastCtrl.animateWith(FrictionSimulation(0.18, _scrollX, vx));
   }
 
-  void _onVerticalDragCancel() {
+  void _onDragCancel() {
     if (!_dragging) return;
     _dragging = false;
-    _startCoast(0);
   }
 
-  /// Friction coast toward a predicted stop, then soft spring-fold to nearest.
-  /// Target may lie outside `[0, n)` — visuals wrap; we normalize on settle.
-  void _startCoast(double velocity) {
-    if (_n < 2) {
-      setState(() => _offset = 0);
-      return;
+  void _onCardTap(CategoryInfo cat) {
+    if (_dragMoved || _dragging) return;
+    HapticFeedback.lightImpact();
+    widget.onOpen(cat);
+  }
+
+  /// Tune the arch for the actual stage width. Cards stay in the
+  /// 150–180 × 160–200 band; we do not apply the demo's 900-wide geomScale
+  /// (that would shrink cards to ~88px).
+  _OrbitGeom _geomFor(double stageW) {
+    final t = ((stageW - 320) / 80).clamp(0.0, 1.0);
+    final cardW = 152.0 + 16.0 * t;
+    final cardH = 164.0 + 16.0 * t;
+    final step = cardW + 12.0 + 8.0 * t;
+    final normDivider = 170.0 + 40.0 * t;
+    final posYFactor = 16.0 + 4.0 * t;
+    final rotYDeg = 18.0 + 2.0 * t;
+    final fadeThreshold = math.max(200.0, stageW * 0.5 + cardW * 0.12);
+    final stageH = 268.0 + 28.0 * t;
+    return _OrbitGeom(
+      cardW: cardW,
+      cardH: cardH,
+      step: step,
+      normDivider: normDivider,
+      posYFactor: posYFactor,
+      rotYDeg: rotYDeg,
+      fadeThreshold: fadeThreshold,
+      stageH: stageH,
+    );
+  }
+
+  _CardPose _poseFor(int index, _OrbitGeom geom) {
+    final n = _n;
+    if (n <= 0) return _CardPose.identity;
+    final total = n * geom.step;
+    final basePos = index * geom.step;
+    var wrapped = _scrollX % total;
+    if (wrapped < 0) wrapped += total;
+    var currentX = (basePos + wrapped) % total;
+    if (currentX > total / 2) currentX -= total;
+
+    final normalizedX = currentX / geom.normDivider;
+    final posY = normalizedX * normalizedX * geom.posYFactor;
+    final rotY = -normalizedX * geom.rotYDeg;
+    final rotZ = normalizedX * _rotZDeg;
+    final scale = math.max(_minScale, 1 - normalizedX.abs() * _scaleK);
+    final zIndex = 50 - normalizedX.abs() * 20;
+    var opacity = 1.0;
+    final ax = currentX.abs();
+    if (ax > geom.fadeThreshold) {
+      opacity = (1 - (ax - geom.fadeThreshold) / _fadeRange).clamp(0.0, 1.0);
     }
-    // Two-phase: friction coast (delayed / silky) → soft spring snap.
-    // Previously we only *predicted* with friction then sprang immediately,
-    // so the delayed coast was never visible.
-    // Clock wheel: short coast then hard snap (not a long free glide).
-    final coastVel = velocity * 1.35;
-    var kick = coastVel;
-    if (kick.abs() < 0.55 && kick.abs() > 0.08) {
-      kick = kick.sign * 0.95;
-    } else if (kick.abs() >= 0.55 && kick.abs() < 1.8) {
-      kick = kick.sign * (kick.abs() + 0.55);
-    }
-    _coastPhase = 1;
-    _coastCtrl.animateWith(FrictionSimulation(0.085, _offset, kick));
+    return _CardPose(
+      posX: currentX,
+      posY: posY,
+      rotYDeg: rotY,
+      rotZDeg: rotZ,
+      scale: scale,
+      zIndex: zIndex,
+      opacity: opacity,
+    );
   }
 
   @override
@@ -270,94 +298,100 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
     final n = cats.length;
     if (n == 0) return const SizedBox.shrink();
 
-    final peekN = n.clamp(0, _visibleBehind + 1);
-    final upperN = n.clamp(0, _visibleAbove);
-    final collapsedH =
-        _cardH + _peek * (peekN - 1).clamp(0, 99) + _upperPeek * upperN + 24;
-    final expandedH = n * (_cardH + _gap) - _gap;
+    final expandedH = n * (_listCardH + _listGap) - _listGap;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            const Text(
-              '分类浏览',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
-            ),
-            const Spacer(),
-            Text(
-              '${cats.length} 类 · ${widget.counts.values.fold<int>(0, (a, b) => a + b)} 道',
-              style: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: AppTheme.muted,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: _headerPad),
+          child: Row(
+            children: [
+              const Text(
+                '分类浏览',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
               ),
-            ),
-            if (widget.showExpandButton) ...[
-              const SizedBox(width: 8),
-              Material(
-                color: Colors.white,
-                elevation: 0,
-                shape: StadiumBorder(
-                  side: BorderSide(
-                    color: AppTheme.coral.withValues(alpha: 0.45),
-                  ),
+              const Spacer(),
+              Text(
+                '${cats.length} 类 · ${widget.counts.values.fold<int>(0, (a, b) => a + b)} 道',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.muted,
                 ),
-                child: InkWell(
-                  customBorder: const StadiumBorder(),
-                  onTap: _toggle,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
+              ),
+              if (widget.showExpandButton) ...[
+                const SizedBox(width: 8),
+                Material(
+                  color: Colors.white,
+                  elevation: 0,
+                  shape: StadiumBorder(
+                    side: BorderSide(
+                      color: AppTheme.coral.withValues(alpha: 0.45),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _expanded
-                              ? Icons.unfold_less_rounded
-                              : Icons.unfold_more_rounded,
-                          size: 18,
-                          color: AppTheme.coral,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          _expanded ? '叠起' : '展开',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 13,
-                            color: AppTheme.navy,
+                  ),
+                  child: InkWell(
+                    customBorder: const StadiumBorder(),
+                    onTap: _toggle,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _expanded
+                                ? Icons.unfold_less_rounded
+                                : Icons.unfold_more_rounded,
+                            size: 18,
+                            color: AppTheme.coral,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 4),
+                          Text(
+                            _expanded ? '叠起' : '展开',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                              color: AppTheme.navy,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 12),
         AnimatedBuilder(
           animation: Listenable.merge([_fanCtrl, _coastCtrl]),
           builder: (context, _) {
-            // Single curve pass. Collapse uses easeOutCubic so the last
-            // segment decelerates instead of snapping into the wallet.
             final raw = _fanCtrl.value.clamp(0.0, 1.0);
-            final tFan = (_fanCtrl.status == AnimationStatus.reverse ||
+            final tFan =
+                (_fanCtrl.status == AnimationStatus.reverse ||
                     (_fanCtrl.status == AnimationStatus.dismissed &&
                         !_expanded))
                 ? Curves.easeOutCubic.transform(raw)
                 : Curves.easeInOutCubic.transform(raw);
-            final height = collapsedH + (expandedH - collapsedH) * tFan;
-            // Fan while expanded or mid-animation; wallet only when fully folded.
-            // Fan cards lerp to wallet slots as t→0 so the handoff is seamless.
-            final showFan = _expanded || _fanCtrl.value > 0.001;
-            return SizedBox(
-              height: height + 8,
-              child: showFan ? _buildExpanded(n) : _buildWallet(n),
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                final geom = _geomFor(constraints.maxWidth);
+                final collapsedH = geom.stageH + _stageSlack * 2;
+                final height = collapsedH + (expandedH - collapsedH) * tFan;
+                return SizedBox(
+                  key: _stageKey,
+                  height: height,
+                  child: tFan >= 0.999
+                      ? _buildList(n)
+                      : tFan <= 0.001
+                      ? _buildOrbit(n, geom)
+                      : _buildLerp(n, geom, tFan, constraints.maxWidth),
+                );
+              },
             );
           },
         ),
@@ -365,214 +399,166 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
     );
   }
 
-  Widget _buildExpanded(int n) {
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        for (var i = 0; i < n; i++) _buildFanCard(i, n),
-      ],
-    );
-  }
+  Widget _buildOrbit(int n, _OrbitGeom geom) {
+    final indices = List<int>.generate(n, (i) => i);
+    indices.sort((a, b) {
+      final c = _poseFor(a, geom).zIndex.compareTo(_poseFor(b, geom).zIndex);
+      return c != 0 ? c : a.compareTo(b);
+    });
 
-  Widget _buildFanCard(int i, int n) {
-    final cat = widget.categories[i];
-    // Light stagger that reverses cleanly (back cards settle first on collapse).
-    final stagger = (i / n.clamp(1, 99)) * 0.22;
-    final raw = _fanCtrl.value.clamp(0.0, 1.0);
-    final localRaw =
-        ((raw - stagger) / (1.0 - stagger).clamp(0.001, 1.0)).clamp(0.0, 1.0);
-    final collapsing = _fanCtrl.status == AnimationStatus.reverse;
-    final t = (collapsing
-            ? Curves.easeOutCubic.transform(localRaw)
-            : Curves.easeInOutCubic.transform(localRaw))
-        .clamp(0.0, 1.0);
-
-    final focusOrigin = _upperPeek * _visibleAbove.toDouble() + 6;
-    final wallet = _walletSlot(i, n, focusOrigin);
-    final listTop = i * (_cardH + _gap);
-
-    // t=0 → wallet slot (matches folded deck); t=1 → full list row.
-    final top = wallet.top + (listTop - wallet.top) * t;
-    final scale = wallet.scale + (1.0 - wallet.scale) * t;
-    final sideInset = wallet.sideInset * (1.0 - t);
-    final opacity = wallet.opacity + (1.0 - wallet.opacity) * t;
-    final elev = wallet.elev + (10.0 - wallet.elev) * t;
-
-    return Positioned(
-      top: top,
-      left: sideInset,
-      right: sideInset,
-      child: Opacity(
-        opacity: opacity.clamp(0.0, 1.0),
-        child: Transform.scale(
-          scale: scale,
-          alignment: Alignment.topCenter,
-          child: GestureDetector(
-            onTap: () {
-              HapticFeedback.lightImpact();
-              widget.onOpen(cat);
-            },
-            child: _cardBody(cat, i, elevation: elev),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: _stageSlack),
+      child: ClipRect(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: _onDragStart,
+          onHorizontalDragUpdate: _onDragUpdate,
+          onHorizontalDragEnd: _onDragEnd,
+          onHorizontalDragCancel: _onDragCancel,
+          child: Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [for (final i in indices) _buildOrbitCard(i, geom)],
           ),
         ),
       ),
     );
   }
 
-  /// Wallet-deck layout for one card — shared by folded pile and fan→wallet lerp.
-  ({double top, double scale, double opacity, double sideInset, double elev})
-      _walletSlot(int index, int n, double focusOrigin) {
-    final rel = _circularRel(index);
-    if (rel < -(_visibleAbove + 1.15) || rel > (_visibleBehind + 1.15)) {
-      // Off-screen slots: park above/below so they still lerp in gently.
-      final offTop = rel < 0
-          ? focusOrigin - (_visibleAbove + 1.2) * _upperPeek
-          : focusOrigin + (_visibleBehind + 1.2) * _peek;
-      return (top: offTop, scale: 0.9, opacity: 0.0, sideInset: 14, elev: 0);
-    }
+  Widget _buildOrbitCard(int index, _OrbitGeom geom) {
+    final pose = _poseFor(index, geom);
+    if (pose.opacity <= 0.01) return const SizedBox.shrink();
+    final cat = widget.categories[index];
+    final nearCenter = pose.posX.abs() < 80;
+    final matrix = Matrix4.identity()
+      ..setEntry(3, 2, 1 / _perspective)
+      ..translateByDouble(pose.posX, pose.posY, 0, 1)
+      ..rotateY(pose.rotYDeg * math.pi / 180)
+      ..rotateZ(pose.rotZDeg * math.pi / 180)
+      ..scaleByDouble(pose.scale, pose.scale, pose.scale, 1);
 
-    final depthUp = (-rel).clamp(0.0, _visibleAbove + 0.8);
-    final depthDown = rel.clamp(0.0, _visibleBehind + 0.8);
-    final upT = Curves.easeInOutCubic.transform(
-      (depthUp / (_visibleAbove + 0.8)).clamp(0.0, 1.0),
-    );
-    final downT = Curves.easeInOutCubic.transform(
-      (depthDown / (_visibleBehind + 0.8)).clamp(0.0, 1.0),
-    );
-
-    late double top;
-    late double scale;
-    late double opacity;
-    late double sideInset;
-    late double elev;
-    if (rel <= 0) {
-      top = focusOrigin - depthUp * _upperPeek;
-      scale = 1.0 - upT * 0.06;
-      opacity = (1.0 - upT * 0.45).clamp(0.25, 1.0);
-      sideInset = 10.0 * upT;
-      elev = 10.0 * (1.0 - upT);
-    } else {
-      top = focusOrigin + depthDown * _peek;
-      scale = 1.0 - downT * 0.07;
-      opacity = (1.0 - downT * 0.35).clamp(0.3, 1.0);
-      sideInset = 12.0 * downT;
-      elev = 10.0 * (1.0 - downT);
-    }
-    return (
-      top: top,
-      scale: scale,
-      opacity: opacity,
-      sideInset: sideInset,
-      elev: elev,
+    return Opacity(
+      opacity: pose.opacity,
+      child: Transform(
+        alignment: Alignment.center,
+        transform: matrix,
+        child: SizedBox(
+          width: geom.cardW,
+          height: geom.cardH,
+          child: GestureDetector(
+            onTap: () => _onCardTap(cat),
+            child: _cardBody(
+              cat,
+              _paletteIndex(cat),
+              layoutT: 0,
+              elevation: nearCenter ? 22 : 12,
+              emphasize: nearCenter,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
-  Widget _buildWallet(int n) {
-    // Origin Y of the focus slot — leave room for the upper (passed) pile.
-    final focusOrigin = _upperPeek * _visibleAbove.toDouble() + 6;
-
-    // Draw far cards first so nearer ones paint on top.
-    final indices = List<int>.generate(n, (i) => i);
-    indices.sort((a, b) {
-      final da = _circularRel(a).abs();
-      final db = _circularRel(b).abs();
-      final c = db.compareTo(da);
-      return c != 0 ? c : a.compareTo(b);
-    });
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onVerticalDragStart: _onVerticalDragStart,
-      onVerticalDragUpdate: _onVerticalDragUpdate,
-      onVerticalDragEnd: _onVerticalDragEnd,
-      onVerticalDragCancel: _onVerticalDragCancel,
+  Widget _buildList(int n) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: _headerPad),
       child: Stack(
         clipBehavior: Clip.none,
-        alignment: Alignment.topCenter,
         children: [
-          for (final i in indices) _buildWalletCard(i, n, focusOrigin),
+          for (var i = 0; i < n; i++)
+            Positioned(
+              top: i * (_listCardH + _listGap),
+              left: 0,
+              right: 0,
+              height: _listCardH,
+              child: GestureDetector(
+                onTap: () => _onCardTap(widget.categories[i]),
+                child: _cardBody(
+                  widget.categories[i],
+                  i,
+                  layoutT: 1,
+                  elevation: 10,
+                  emphasize: false,
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildWalletCard(int index, int n, double focusOrigin) {
-    final cat = widget.categories[index];
-    final paletteI = _paletteIndex(cat);
-    final rel = _circularRel(index); // <0 passed/upper, 0 focus, >0 lower
-
-    // Soft edge fade — mid-scroll frames stay smooth (ring-aware).
-    if (rel < -(_visibleAbove + 1.15) || rel > (_visibleBehind + 1.15)) {
-      return const SizedBox.shrink();
-    }
-
-    final depthUp = (-rel).clamp(0.0, _visibleAbove + 0.8);
-    final depthDown = rel.clamp(0.0, _visibleBehind + 0.8);
-    // Smoother easing for silkier morph between stacked slots.
-    final upT = Curves.easeInOutCubic.transform(
-      (depthUp / (_visibleAbove + 0.8)).clamp(0.0, 1.0),
+  Widget _buildLerp(int n, _OrbitGeom geom, double t, double stageW) {
+    final listLeft = _headerPad;
+    final listW = math.max(stageW - _headerPad * 2, 0.0);
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        for (var i = 0; i < n; i++)
+          _buildLerpCard(i, geom, t, stageW, listLeft, listW),
+      ],
     );
-    final downT = Curves.easeInOutCubic.transform(
-      (depthDown / (_visibleBehind + 0.8)).clamp(0.0, 1.0),
+  }
+
+  Widget _buildLerpCard(
+    int i,
+    _OrbitGeom geom,
+    double t,
+    double stageW,
+    double listLeft,
+    double listW,
+  ) {
+    final stagger = (i / math.max(_n, 1)) * 0.18;
+    final localRaw = ((t - stagger) / (1.0 - stagger).clamp(0.001, 1.0)).clamp(
+      0.0,
+      1.0,
     );
+    final collapsing = _fanCtrl.status == AnimationStatus.reverse;
+    final lt =
+        (collapsing
+                ? Curves.easeOutCubic.transform(localRaw)
+                : Curves.easeInOutCubic.transform(localRaw))
+            .clamp(0.0, 1.0);
 
-    late double top;
-    late double scale;
-    late double opacity;
-    late double sideInset;
-    late double elev;
+    final pose = _poseFor(i, geom);
+    final orbitCX = stageW / 2 + pose.posX;
+    final orbitCY = _stageSlack + geom.stageH / 2 + pose.posY;
+    final listCX = listLeft + listW / 2;
+    final listCY = i * (_listCardH + _listGap) + _listCardH / 2;
+    final cx = orbitCX + (listCX - orbitCX) * lt;
+    final cy = orbitCY + (listCY - orbitCY) * lt;
+    final w = geom.cardW + (listW - geom.cardW) * lt;
+    final h = geom.cardH + (_listCardH - geom.cardH) * lt;
+    final rotY = pose.rotYDeg * (1 - lt);
+    final rotZ = pose.rotZDeg * (1 - lt);
+    final scale = pose.scale + (1 - pose.scale) * lt;
+    final opacity = pose.opacity + (1 - pose.opacity) * lt;
+    final nearCenter = pose.posX.abs() < 80;
 
-    if (rel <= 0) {
-      top = focusOrigin - depthUp * _upperPeek;
-      scale = 1.0 - upT * 0.06;
-      opacity = (1.0 - upT * 0.45).clamp(0.25, 1.0);
-      sideInset = 10.0 * upT;
-      elev = 10.0 * (1.0 - upT);
-    } else {
-      top = focusOrigin + depthDown * _peek;
-      scale = 1.0 - downT * 0.07;
-      opacity = (1.0 - downT * 0.35).clamp(0.3, 1.0);
-      sideInset = 12.0 * downT;
-      elev = 10.0 * (1.0 - downT);
-    }
-
-    // Front card eases between slots (visible card morph, less twitchy).
-    final frac = (rel.abs() < 1) ? (1.0 - rel.abs()) : 0.0;
-    final lift = Curves.easeInOutCubic.transform(frac.clamp(0.0, 1.0));
-    final dragLift = _dragging ? 1.0 : 0.7;
-    scale += 0.03 * lift * dragLift;
-    top -= 8.0 * lift * dragLift;
-    elev += 12.0 * lift;
-
-    final isFront = rel.abs() < 0.5;
-    final tilt = (rel <= 0 ? -upT : downT) * 0.035;
+    final matrix = Matrix4.identity()
+      ..setEntry(3, 2, (1 - lt) / _perspective)
+      ..rotateY(rotY * math.pi / 180)
+      ..rotateZ(rotZ * math.pi / 180)
+      ..scaleByDouble(scale, scale, scale, 1);
 
     return Positioned(
-      top: top,
-      left: sideInset,
-      right: sideInset,
+      left: cx - w / 2,
+      top: cy - h / 2,
+      width: w,
+      height: h,
       child: Opacity(
-        opacity: opacity,
+        opacity: opacity.clamp(0.0, 1.0),
         child: Transform(
           alignment: Alignment.center,
-          transform: Matrix4.identity()
-            ..setEntry(3, 2, 0.00115)
-            ..rotateX(tilt),
-          child: Transform.scale(
-            scale: scale,
-            alignment: Alignment.topCenter,
-            child: GestureDetector(
-              onTap: () {
-                if (!isFront) return;
-                HapticFeedback.lightImpact();
-                widget.onOpen(cat);
-              },
-              child: _cardBody(
-                cat,
-                paletteI,
-                elevation: elev,
-                emphasize: isFront,
-              ),
+          transform: matrix,
+          child: GestureDetector(
+            onTap: () => _onCardTap(widget.categories[i]),
+            child: _cardBody(
+              widget.categories[i],
+              i,
+              layoutT: lt,
+              elevation: nearCenter ? 22 : 10,
+              emphasize: nearCenter && lt < 0.5,
             ),
           ),
         ),
@@ -583,10 +569,10 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
   Widget _cardBody(
     CategoryInfo cat,
     int paletteIndex, {
+    required double layoutT,
     double elevation = 10,
     bool emphasize = false,
   }) {
-    // Pale solid fill — no photo background (less eye strain while scrolling).
     final color = categoryAccent(cat.id, paletteIndex);
     final dark = isDarkCard(color);
     final fg = dark ? Colors.white : AppTheme.navy;
@@ -595,7 +581,6 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
     final yOff = 4.0 + elevation * 0.35;
 
     return Container(
-      height: _cardH,
       decoration: BoxDecoration(
         color: color,
         borderRadius: BorderRadius.circular(AppTheme.radius),
@@ -612,44 +597,143 @@ class _StackedCategoryCardsState extends State<StackedCategoryCards>
         ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18),
-        child: Row(
-          children: [
-            Container(
-              width: 56,
-              height: 56,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: dark ? 0.22 : 0.62),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: DoodleIcons.categoryIcon(cat.id, size: 40),
+      child: layoutT < 0.5
+          ? _compactFace(cat, count, fg, dark)
+          : _rowFace(cat, count, fg, dark),
+    );
+  }
+
+  Widget _compactFace(CategoryInfo cat, int count, Color fg, bool dark) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 16, 12, 14),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: dark ? 0.22 : 0.62),
+              borderRadius: BorderRadius.circular(16),
             ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Text(
-                cat.name,
-                style: TextStyle(
-                  color: fg,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
+            child: DoodleIcons.categoryIcon(cat.id, size: 40),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            cat.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: fg,
+              fontSize: 20,
+              fontWeight: FontWeight.w900,
             ),
-            Text(
-              '$count',
-              style: TextStyle(
-                color: fg.withValues(alpha: 0.92),
-                fontSize: 32,
-                fontWeight: FontWeight.w900,
-                letterSpacing: -0.5,
-              ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '$count 道',
+            style: TextStyle(
+              color: fg.withValues(alpha: 0.78),
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 
+  Widget _rowFace(CategoryInfo cat, int count, Color fg, bool dark) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      child: Row(
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: dark ? 0.22 : 0.62),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: DoodleIcons.categoryIcon(cat.id, size: 40),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Text(
+              cat.name,
+              style: TextStyle(
+                color: fg,
+                fontSize: 22,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          Text(
+            '$count',
+            style: TextStyle(
+              color: fg.withValues(alpha: 0.92),
+              fontSize: 32,
+              fontWeight: FontWeight.w900,
+              letterSpacing: -0.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OrbitGeom {
+  final double cardW;
+  final double cardH;
+  final double step;
+  final double normDivider;
+  final double posYFactor;
+  final double rotYDeg;
+  final double fadeThreshold;
+  final double stageH;
+
+  const _OrbitGeom({
+    required this.cardW,
+    required this.cardH,
+    required this.step,
+    required this.normDivider,
+    required this.posYFactor,
+    required this.rotYDeg,
+    required this.fadeThreshold,
+    required this.stageH,
+  });
+}
+
+class _CardPose {
+  final double posX;
+  final double posY;
+  final double rotYDeg;
+  final double rotZDeg;
+  final double scale;
+  final double zIndex;
+  final double opacity;
+
+  const _CardPose({
+    required this.posX,
+    required this.posY,
+    required this.rotYDeg,
+    required this.rotZDeg,
+    required this.scale,
+    required this.zIndex,
+    required this.opacity,
+  });
+
+  static const identity = _CardPose(
+    posX: 0,
+    posY: 0,
+    rotYDeg: 0,
+    rotZDeg: 0,
+    scale: 1,
+    zIndex: 50,
+    opacity: 1,
+  );
 }
