@@ -1,10 +1,18 @@
-# HowToCook-mobile · mini食谱（Flutter）
+# mini_recipe · HowToCook-mobile 二次开发
 
-离线可浏览的「mini食谱」移动端，菜谱来自上游开源项目 **[Anduin2017/HowToCook](https://github.com/Anduin2017/HowToCook)**（[Unlicense](https://unlicense.org) / 公共领域）。感谢原作者 Anduin2017 与所有贡献者。
+离线可浏览的菜谱 App（Flutter，Android 优先），在 **[lixiangyong9131/HowToCook-mobile](https://github.com/lixiangyong9131/HowToCook-mobile)** 基础上二次开发。菜谱数据最初来自上游开源项目 **[Anduin2017/HowToCook](https://github.com/Anduin2017/HowToCook)**（[Unlicense](https://unlicense.org) / 公共领域）。感谢原作者 Anduin2017、lixiangyong9131 与所有贡献者。
 
-本仓库将菜谱 Markdown 打包进 App（`assets/recipes_db.json`），**不依赖**仅在线访问 https://howtocook.aiursoft.com 也能阅读全文。
+本仓库将菜谱 Markdown 打包进 App（`assets/recipes_db.json`），**不依赖**在线也能阅读全文。
 
-## 功能
+## 本仓库新增功能
+
+- **手动添加「我的菜谱」**：结构化录入食材、步骤，与内置菜谱格式一致（份量换算等功能自动可用）
+- **按食材查找**：多选常见家常食材（如鸡蛋、番茄、豆腐等），AND 匹配查看能做什么
+- **每周菜单规划**：为一周安排菜单
+- **购物清单生成**：根据当周菜单自动汇总需要采购的食材
+- **数据导出备份 / 恢复**：收藏、我的菜谱、菜单规划、搜索与浏览历史、打卡记录可打包导出为 JSON 并恢复
+
+## 继承自上游的功能
 
 交互参考微信小程序 [LeeJim/HowToCookOnMiniprogram](https://github.com/LeeJim/HowToCookOnMiniprogram)。**v0.6.9** Wallet 叠卡自由甩动惯性停稳 / 划过叠在上部 / 展开流畅 / 做法大图上滑+点按最大化：
 
@@ -28,8 +36,8 @@
 - iOS：仅 macOS + Xcode
 
 ```bash
-git clone https://github.com/lixiangyong9131/HowToCook-mobile.git
-cd HowToCook-mobile
+git clone https://github.com/ZSR0301/mini_recipe.git
+cd mini_recipe
 flutter pub get
 flutter run
 ```
@@ -105,7 +113,12 @@ keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -vali
 
 ## 致谢与许可
 
+- 本仓库二次开发自：**[lixiangyong9131/HowToCook-mobile](https://github.com/lixiangyong9131/HowToCook-mobile)**
 - 菜谱内容：**Anduin2017/HowToCook**，Unlicense（公共领域）
 - 本移动端壳工程代码：可按仓库后续声明使用；默认随仓库公开
 
-网页版：https://howtocook.aiursoft.com
+网页版（上游）：https://howtocook.aiursoft.com
+
+## 说明
+
+这是一个个人学习 / 自用项目，持续迭代中。
