@@ -134,7 +134,7 @@ class _AboutScreenState extends State<AboutScreen> {
             title: const Text('检查更新'),
             content: const Text(
               'iOS / 非 Android 请到 GitHub Release 下载最新包：\n'
-              'https://github.com/lixiangyong9131/HowToCook-mobile/releases',
+              'https://github.com/ZSR0301/mini_recipe/releases',
             ),
             actions: [
               TextButton(

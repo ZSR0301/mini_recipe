@@ -104,7 +104,7 @@ class DownloadJob {
 
 class UpdateService {
   static const repoApi =
-      'https://api.github.com/repos/lixiangyong9131/HowToCook-mobile/releases/latest';
+      'https://api.github.com/repos/ZSR0301/mini_recipe/releases/latest';
 
   static const _installerChannel =
       MethodChannel('com.howtocook.how_to_cook/installer');
