@@ -8,7 +8,10 @@ import '../services/recipe_repository.dart';
 import '../theme/app_theme.dart';
 import '../widgets/dish_cover_thumb.dart';
 import '../widgets/stacked_category_cards.dart';
+import 'achievements_screen.dart';
+import 'add_recipe_screen.dart';
 import 'category_recipes_screen.dart';
+import 'meal_plan_screen.dart';
 import 'search_screen.dart';
 
 /// Home = search pill → Wallet 分类叠卡 → 最近浏览（搜索历史在 SearchScreen）.
@@ -47,13 +50,49 @@ class HomeScreen extends StatelessWidget {
                             const SizedBox(width: 10),
                             const Expanded(
                               child: Text(
-                                '程序员做饭指南',
+                                'mini食谱',
                                 style: TextStyle(
                                   fontSize: 22,
                                   fontWeight: FontWeight.w900,
                                   letterSpacing: -0.6,
                                 ),
                               ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.emoji_events_rounded,
+                                  color: AppTheme.coral, size: 26),
+                              tooltip: '我的成就',
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const AchievementsScreen(),
+                                  ),
+                                );
+                              },
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.add_circle_rounded,
+                                  color: AppTheme.coral, size: 28),
+                              tooltip: '添加我的菜谱',
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const AddRecipeScreen(),
+                                  ),
+                                );
+                              },
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.calendar_month_rounded,
+                                  color: AppTheme.coral, size: 26),
+                              tooltip: '本周菜单',
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => const MealPlanScreen(),
+                                  ),
+                                );
+                              },
                             ),
                           ],
                         ),
@@ -66,10 +105,14 @@ class HomeScreen extends StatelessWidget {
                         Builder(
                           builder: (context) {
                             final db = RecipeRepository.instance.db;
-                            if (db == null || db.categories.isEmpty) {
+                            if (db == null) {
                               return const SizedBox.shrink();
                             }
-                            final cats = db.categories;
+                            final cats =
+                                RecipeRepository.instance.categoriesWithUser;
+                            if (cats.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
                             final counts = <String, int>{
                               for (final c in cats)
                                 c.id: RecipeRepository.instance

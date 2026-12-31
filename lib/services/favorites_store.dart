@@ -30,4 +30,14 @@ class FavoritesStore extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_key, _ids.toList());
   }
+
+  /// 用备份文件里的收藏列表整体替换当前收藏（用于数据恢复）。
+  Future<void> restoreIds(Iterable<String> ids) async {
+    _ids
+      ..clear()
+      ..addAll(ids);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_key, _ids.toList());
+  }
 }

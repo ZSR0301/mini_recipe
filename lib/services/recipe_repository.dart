@@ -17,8 +17,19 @@ class RecipeRepository {
   static final RecipeRepository instance = RecipeRepository._();
 
   RecipeDatabase? _db;
+  List<Recipe> _userRecipes = const [];
 
   RecipeDatabase? get db => _db;
+
+  /// 内置分类 + （如果用户已添加过菜谱）一个"我的菜谱"虚拟分类，供首页/分类页展示。
+  List<CategoryInfo> get categoriesWithUser {
+    final base = _db?.categories ?? const <CategoryInfo>[];
+    if (_userRecipes.isEmpty) return base;
+    return [
+      ...base,
+      const CategoryInfo(id: kUserRecipeCategoryId, name: kUserRecipeCategoryName),
+    ];
+  }
 
   Future<RecipeDatabase> load() async {
     if (_db != null) return _db!;
@@ -27,13 +38,24 @@ class RecipeRepository {
     return _db!;
   }
 
+  /// 由 UserRecipeStore 在加载/增删后调用，刷新仓库里合并用到的用户菜谱列表。
+  void setUserRecipes(List<Recipe> recipes) {
+    _userRecipes = List.unmodifiable(recipes);
+  }
+
   List<Recipe> byCategory(String categoryId) {
     final db = _db;
-    if (db == null) return const [];
-    return db.recipes.where((r) => r.categoryId == categoryId).toList();
+    final builtIn = db == null
+        ? const <Recipe>[]
+        : db.recipes.where((r) => r.categoryId == categoryId);
+    final user = _userRecipes.where((r) => r.categoryId == categoryId);
+    return [...builtIn, ...user];
   }
 
   Recipe? byId(String id) {
+    try {
+      return _userRecipes.firstWhere((r) => r.id == id);
+    } catch (_) {}
     final db = _db;
     if (db == null) return null;
     try {
@@ -84,7 +106,7 @@ class RecipeRepository {
     final q = qRaw.toLowerCase();
 
     final scored = <({Recipe r, int score})>[];
-    for (final r in db.recipes) {
+    for (final r in [...db.recipes, ..._userRecipes]) {
       final title = r.title.toLowerCase();
       final ing = _ingredientBlob(r.markdown);
       final cat = r.categoryName;

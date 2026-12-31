@@ -9,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../services/recipe_repository.dart';
 import '../services/update_service.dart';
 import '../theme/app_theme.dart';
+import 'backup_screen.dart';
 import 'settings_screen.dart';
 
 class AboutScreen extends StatefulWidget {
@@ -294,7 +295,7 @@ class _AboutScreenState extends State<AboutScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          '程序员做饭指南',
+                          'mini食谱',
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 20,
@@ -324,6 +325,18 @@ class _AboutScreenState extends State<AboutScreen> {
               onTap: () {
                 Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                );
+              },
+            ),
+            const SizedBox(height: 10),
+            _ActionTile(
+              icon: Icons.backup_rounded,
+              title: '数据备份',
+              subtitle: '导出 / 恢复收藏、菜谱、菜单等本地数据',
+              color: AppTheme.blue,
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const BackupScreen()),
                 );
               },
             ),

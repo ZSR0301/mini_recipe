@@ -108,6 +108,25 @@ class HistoryStore extends ChangeNotifier {
     await prefs.remove(_browseKey);
   }
 
+  /// 用备份文件里的搜索历史整体替换当前搜索历史（用于数据恢复）。
+  Future<void> restoreSearches(List<String> searches) async {
+    _searches
+      ..clear()
+      ..addAll(searches.take(maxSearch));
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_searchKey, _searches);
+  }
+
+  /// 用备份文件里的浏览历史整体替换当前浏览历史（用于数据恢复）。
+  Future<void> restoreBrowses(List<BrowseEntry> browses) async {
+    _browses
+      ..clear()
+      ..addAll(browses.take(maxBrowse));
+    notifyListeners();
+    await _persistBrowse();
+  }
+
   Future<void> _persistBrowse() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(

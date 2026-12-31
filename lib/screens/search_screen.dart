@@ -25,6 +25,25 @@ const kCommonSearchTerms = <String>[
   '面条',
 ];
 
+/// 「按食材查找」用的常见家常食材，多选后用空格拼成查询词，
+/// 复用 [RecipeRepository.search] 已有的多关键词 AND 匹配逻辑。
+const kCommonIngredients = <String>[
+  '鸡蛋',
+  '番茄',
+  '土豆',
+  '豆腐',
+  '鸡肉',
+  '猪肉',
+  '牛肉',
+  '青椒',
+  '茄子',
+  '洋葱',
+  '胡萝卜',
+  '大蒜',
+  '生姜',
+  '葱',
+];
+
 class SearchScreen extends StatefulWidget {
   final String? initialQuery;
   const SearchScreen({super.key, this.initialQuery});
@@ -44,6 +63,9 @@ class _SearchScreenState extends State<SearchScreen> {
   /// Tracks the last query we already wrote to HistoryStore this session,
   /// so reopen/detail-return paths stay idempotent without spamming prefs.
   String? _lastPersisted;
+
+  /// 「按食材查找」里被选中的食材（多选，AND 组合成一次搜索）。
+  final Set<String> _selectedIngredients = {};
 
   @override
   void initState() {
@@ -89,6 +111,19 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _applyChip(String term) {
     _submitQuery(term);
+  }
+
+  void _toggleIngredient(String name) {
+    setState(() {
+      if (!_selectedIngredients.remove(name)) {
+        _selectedIngredients.add(name);
+      }
+    });
+  }
+
+  void _searchSelectedIngredients() {
+    if (_selectedIngredients.isEmpty) return;
+    _submitQuery(_selectedIngredients.join(' '));
   }
 
   void _openRecipe(Recipe recipe) {
@@ -153,6 +188,9 @@ class _SearchScreenState extends State<SearchScreen> {
                   onClearHistory: () => history.clearSearches(),
                   onRemoveHistory: (term) => history.removeSearch(term),
                   onPick: _applyChip,
+                  selectedIngredients: _selectedIngredients,
+                  onToggleIngredient: _toggleIngredient,
+                  onSearchIngredients: _searchSelectedIngredients,
                 ),
               )
             : Column(
@@ -329,12 +367,18 @@ class _SearchLanding extends StatelessWidget {
   final VoidCallback onClearHistory;
   final ValueChanged<String> onRemoveHistory;
   final ValueChanged<String> onPick;
+  final Set<String> selectedIngredients;
+  final ValueChanged<String> onToggleIngredient;
+  final VoidCallback onSearchIngredients;
 
   const _SearchLanding({
     required this.searches,
     required this.onClearHistory,
     required this.onRemoveHistory,
     required this.onPick,
+    required this.selectedIngredients,
+    required this.onToggleIngredient,
+    required this.onSearchIngredients,
   });
 
   @override
@@ -393,6 +437,43 @@ class _SearchLanding extends StatelessWidget {
                     ),
                 ],
               ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const _SectionTitle(
+                icon: Icons.kitchen_rounded,
+                title: '按食材查找',
+                subtitle: '选你家里有的，看看能做什么',
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 12,
+                children: [
+                  for (final ing in kCommonIngredients)
+                    _IngredientChip(
+                      label: ing,
+                      selected: selectedIngredients.contains(ing),
+                      onTap: () => onToggleIngredient(ing),
+                    ),
+                ],
+              ),
+              if (selectedIngredients.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: onSearchIngredients,
+                    style: FilledButton.styleFrom(backgroundColor: AppTheme.coral),
+                    child: Text('查找含 ${selectedIngredients.join('、')} 的菜'),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -597,6 +678,69 @@ class _CommonChip extends StatelessWidget {
               color: AppTheme.ink,
               height: 1.1,
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 「按食材查找」里的可多选食材 chip：选中时珊瑚色高亮，未选中时和
+/// [_CommonChip] 同样的白底样式，保持视觉一致。
+class _IngredientChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _IngredientChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? AppTheme.coral : Colors.white,
+      borderRadius: BorderRadius.circular(999),
+      elevation: 0,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected
+                  ? AppTheme.coral
+                  : AppTheme.navy.withValues(alpha: 0.10),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: AppTheme.navy.withValues(alpha: 0.04),
+                blurRadius: 6,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (selected) ...[
+                const Icon(Icons.check_rounded, size: 15, color: Colors.white),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? Colors.white : AppTheme.ink,
+                  height: 1.1,
+                ),
+              ),
+            ],
           ),
         ),
       ),

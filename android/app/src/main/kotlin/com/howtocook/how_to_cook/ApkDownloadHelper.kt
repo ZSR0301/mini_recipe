@@ -51,7 +51,7 @@ object ApkDownloadHelper {
         // App-specific external files — no storage permission; survives background.
         val relPath = "updates/how_to_cook_update.apk"
         val request = DownloadManager.Request(Uri.parse(url))
-            .setTitle("程序员做饭指南")
+            .setTitle("mini食谱")
             .setDescription("正在下载更新 ${versionTag.ifBlank { "" }}".trim())
             .setMimeType("application/vnd.android.package-archive")
             .setNotificationVisibility(

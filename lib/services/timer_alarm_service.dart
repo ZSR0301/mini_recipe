@@ -171,7 +171,7 @@ class TimerAlarmService {
         scheduledDate: when,
         notificationDetails: details,
         androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        title: '程序员做饭指南',
+        title: 'mini食谱',
         body: body,
         payload: _payload,
       );
@@ -182,7 +182,7 @@ class TimerAlarmService {
           scheduledDate: when,
           notificationDetails: details,
           androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-          title: '程序员做饭指南',
+          title: 'mini食谱',
           body: body,
           payload: _payload,
         );

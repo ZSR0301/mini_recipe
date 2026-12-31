@@ -1,3 +1,7 @@
+/// 用户手动添加菜谱使用的固定分类，和内置 HowToCook 分类区分开。
+const String kUserRecipeCategoryId = 'user_custom';
+const String kUserRecipeCategoryName = '我的菜谱';
+
 class CategoryInfo {
   final String id;
   final String name;
@@ -27,6 +31,19 @@ class Recipe {
     required this.difficulty,
     required this.markdown,
   });
+
+  /// 是否是用户自己添加的菜谱（id 以 user_ 开头）。
+  bool get isUserAdded => id.startsWith('user_');
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'categoryId': categoryId,
+        'categoryName': categoryName,
+        'path': path,
+        'difficulty': difficulty,
+        'markdown': markdown,
+      };
 
   factory Recipe.fromJson(Map<String, dynamic> json) => Recipe(
         id: json['id'] as String,

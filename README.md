@@ -1,6 +1,6 @@
-# HowToCook-mobile · 程序员做饭指南（Flutter）
+# HowToCook-mobile · mini食谱（Flutter）
 
-离线可浏览的「程序员做饭指南」移动端，菜谱来自上游开源项目 **[Anduin2017/HowToCook](https://github.com/Anduin2017/HowToCook)**（[Unlicense](https://unlicense.org) / 公共领域）。感谢原作者 Anduin2017 与所有贡献者。
+离线可浏览的「mini食谱」移动端，菜谱来自上游开源项目 **[Anduin2017/HowToCook](https://github.com/Anduin2017/HowToCook)**（[Unlicense](https://unlicense.org) / 公共领域）。感谢原作者 Anduin2017 与所有贡献者。
 
 本仓库将菜谱 Markdown 打包进 App（`assets/recipes_db.json`），**不依赖**仅在线访问 https://howtocook.aiursoft.com 也能阅读全文。
 

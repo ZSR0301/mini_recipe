@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../main.dart';
 import '../models/recipe.dart';
 import '../services/process_image_service.dart';
+import 'add_recipe_screen.dart';
 import '../theme/app_theme.dart';
 import '../theme/doodle_icons.dart';
+import '../utils/achievement_tiers.dart';
 import '../utils/recipe_parser.dart';
 import '../utils/servings_scale.dart';
 import '../widgets/inertia_timer_picker.dart';
@@ -229,6 +233,203 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
     await FavoritesScope.of(context).toggle(widget.recipe.id);
     await Future<void>.delayed(const Duration(milliseconds: 160));
     if (mounted) _favScaleN.value = 1;
+  }
+
+  /// 编辑自己添加的菜谱；保存成功后（返回 true）退出详情页，回到列表重新查看最新内容。
+  Future<void> _editUserRecipe() async {
+    final result = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => AddRecipeScreen(existing: widget.recipe),
+      ),
+    );
+    if (result == true && mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  /// 删除自己添加的菜谱，删除前二次确认，删除后退出详情页。
+  Future<void> _deleteUserRecipe() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除菜谱'),
+        content: Text('确定要删除「${widget.recipe.title}」吗？此操作无法撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await UserRecipeScope.of(context).remove(widget.recipe.id);
+      if (mounted) Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _openCheckInSheet() async {
+    final recipe = widget.recipe;
+    final store = CookLogScope.of(context);
+    final picker = ImagePicker();
+    final pickedPhotos = <File>[];
+    final noteController = TextEditingController();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final count = store.countFor(recipe.id);
+            final tier = tierForCount(count);
+            final gap = nextTierGap(count);
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '打卡「${recipe.title}」',
+                      style: const TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.w900),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      tier == null
+                          ? '还没有勋章，打卡1次解锁 🥉入门'
+                          : '当前 ${tier.emoji} ${tier.label}（已打卡 $count 次）'
+                              '${gap != null ? ' · 再打卡$gap次升级' : ' · 已满级'}',
+                      style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (var i = 0; i < pickedPhotos.length; i++)
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Stack(
+                              children: [
+                                Image.file(pickedPhotos[i],
+                                    width: 84, height: 84, fit: BoxFit.cover),
+                                Positioned(
+                                  right: 2,
+                                  top: 2,
+                                  child: GestureDetector(
+                                    onTap: () => setSheetState(
+                                        () => pickedPhotos.removeAt(i)),
+                                    child: const CircleAvatar(
+                                      radius: 10,
+                                      backgroundColor: Colors.black54,
+                                      child: Icon(Icons.close,
+                                          size: 14, color: Colors.white),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () async {
+                            final files = await picker.pickMultiImage();
+                            if (files.isNotEmpty) {
+                              setSheetState(() {
+                                pickedPhotos
+                                    .addAll(files.map((f) => File(f.path)));
+                              });
+                            }
+                          },
+                          child: Container(
+                            width: 84,
+                            height: 84,
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                  color: AppTheme.coral.withValues(alpha: 0.3)),
+                            ),
+                            child: const Icon(Icons.photo_library_outlined,
+                                color: AppTheme.coral),
+                          ),
+                        ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () async {
+                            final file = await picker.pickImage(
+                                source: ImageSource.camera);
+                            if (file != null) {
+                              setSheetState(
+                                  () => pickedPhotos.add(File(file.path)));
+                            }
+                          },
+                          child: Container(
+                            width: 84,
+                            height: 84,
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                  color: AppTheme.coral.withValues(alpha: 0.3)),
+                            ),
+                            child: const Icon(Icons.camera_alt_outlined,
+                                color: AppTheme.coral),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: noteController,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: '心得（可选）',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    FilledButton(
+                      onPressed: () async {
+                        await store.addCheckIn(
+                          recipeId: recipe.id,
+                          recipeTitle: recipe.title,
+                          photoFiles: pickedPhotos,
+                          note: noteController.text,
+                        );
+                        if (sheetContext.mounted) {
+                          Navigator.of(sheetContext).pop();
+                        }
+                      },
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.coral,
+                        minimumSize: const Size.fromHeight(48),
+                      ),
+                      child: const Text('确认打卡'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   void _startTimer(Duration d, {int? stepIndex}) {
@@ -597,6 +798,11 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
                         onToggle: _toggleFavorite,
                         lightChrome: true,
                       ),
+                      _CheckInActionButton(
+                        recipeId: recipe.id,
+                        onTap: _openCheckInSheet,
+                        lightChrome: true,
+                      ),
                       IconButton(
                         tooltip: '计时',
                         onPressed: () => _openTimerPicker(),
@@ -605,6 +811,24 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
                           color: Colors.white,
                         ),
                       ),
+                      if (recipe.isUserAdded) ...[
+                        IconButton(
+                          tooltip: '编辑我的菜谱',
+                          onPressed: _editUserRecipe,
+                          icon: const Icon(
+                            Icons.edit_outlined,
+                            color: Colors.white,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '删除我的菜谱',
+                          onPressed: _deleteUserRecipe,
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                   Padding(
@@ -884,11 +1108,28 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen>
                       onToggle: _toggleFavorite,
                       lightChrome: true,
                     ),
+                    _CheckInActionButton(
+                      recipeId: recipe.id,
+                      onTap: _openCheckInSheet,
+                      lightChrome: true,
+                    ),
                     IconButton(
                       tooltip: '计时',
                       onPressed: () => _openTimerPicker(),
                       icon: const Icon(Icons.timer_outlined),
                     ),
+                    if (recipe.isUserAdded) ...[
+                      IconButton(
+                        tooltip: '编辑我的菜谱',
+                        onPressed: _editUserRecipe,
+                        icon: const Icon(Icons.edit_outlined),
+                      ),
+                      IconButton(
+                        tooltip: '删除我的菜谱',
+                        onPressed: _deleteUserRecipe,
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                    ],
                   ],
                   flexibleSpace: FlexibleSpaceBar(
                     background: Stack(
@@ -1674,6 +1915,70 @@ class _FavoriteActionButton extends StatelessWidget {
               color: fav ? AppTheme.coral : idleColor,
             ),
           ),
+        );
+      },
+    );
+  }
+}
+
+/// 打卡按钮：显示当前这道菜的勋章图标 + 已打卡次数角标，点击打开打卡表单。
+class _CheckInActionButton extends StatelessWidget {
+  final String recipeId;
+  final VoidCallback onTap;
+  final bool lightChrome;
+
+  const _CheckInActionButton({
+    required this.recipeId,
+    required this.onTap,
+    this.lightChrome = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final store = CookLogScope.of(context);
+    final idleColor = lightChrome ? Colors.white : AppTheme.ink;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final count = store.countFor(recipeId);
+        final tier = tierForCount(count);
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            IconButton(
+              tooltip: count == 0 ? '打卡' : '已打卡 $count 次',
+              onPressed: onTap,
+              icon: Icon(
+                tier == null
+                    ? Icons.emoji_events_outlined
+                    : Icons.emoji_events_rounded,
+                color: tier?.color ?? idleColor,
+              ),
+            ),
+            if (count > 0)
+              Positioned(
+                right: 4,
+                top: 4,
+                child: IgnorePointer(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: AppTheme.coral,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '$count',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );

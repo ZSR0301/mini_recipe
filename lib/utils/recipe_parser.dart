@@ -50,7 +50,7 @@ ParsedRecipe parseRecipeMarkdown(String markdown) {
   void flush() {
     if (currentTitle == null) return;
     final title = currentTitle!;
-    final isSteps = title.contains('操作') || title.contains('步骤');
+    final isSteps = title.contains('操作') || title.contains('步骤') || title.contains('做法');
     sections.add(RecipeSection(
       title: title,
       body: currentBody.toString().trim(),
